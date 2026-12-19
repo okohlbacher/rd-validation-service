@@ -23,7 +23,8 @@ import de.dnpm.dip.service.validation.{
 import de.dnpm.dip.rd.model._
 import Issue.{
   Error,
-  Path
+  Path,
+  Warning
 }
 
 
@@ -170,6 +171,37 @@ trait RDValidators extends Validators
 
 
 
+  // Cohort codes must be slugs, because the gateway splits filter parameter values on ',', '|' and '+'
+  private val cohortCodePattern = "^[a-z0-9]+(-[a-z0-9]+)*$".r
+
+  implicit val cohortMembershipValidator: Validator[Issue,CohortMembership] = {
+    membership =>
+
+      val codes =
+        membership.memberships.toList.map(_.code.value)
+
+      val duplicateCodes =
+        codes.groupBy(identity).collect { case (code,occurrences) if occurrences.size > 1 => code }
+
+      val nonSlugCodes =
+        (membership.source.code.value :: codes).distinct.filterNot(cohortCodePattern.matches)
+
+      (
+        // Cohorts are matched by code, not by the whole Coding (displays may differ)
+        membership.source.code.value must be (in (codes.toSet)) otherwise (
+          Error(s"Quell-Kohorte '${membership.source.code.value}' ist nicht unter den Kohorten aufgeführt") at "Quell-Kohorte"
+        ),
+        codes must have (distinctElements) otherwise (
+          Warning(s"Mehrfach aufgeführte Kohorte(n): ${duplicateCodes.map(c => s"'$c'").mkString(", ")}") at "Kohorten"
+        ),
+        nonSlugCodes must be (empty) otherwise (
+          Warning(s"Ungültige(r) Kohorten-Code(s) ${nonSlugCodes.map(c => s"'$c'").mkString(", ")}: erwarte Kleinbuchstaben und Ziffern, getrennt durch einzelne Bindestriche (z.B. 'phenopacket-store-2025')") at "Kohorten"
+        )
+      )
+      .errorsOr(membership) on "Kohorten-Zugehörigkeit"
+  }
+
+
   val patientRecordValidator: Validator[Issue,RDPatientRecord] =
     PatientRecordValidator[RDPatientRecord] combineWith {
       implicit record =>
@@ -203,6 +235,8 @@ trait RDValidators extends Validators
               } 
               .map(_ => followUps)
           },
+          // Cohort membership: missing cohorts raise no issue at all, because real clinic uploads carry none.
+          validateOpt(record.cohorts)
         )
         .errorsOr(record)
     }
